@@ -183,7 +183,8 @@ def fetch_data():
         if sol_balance > 0.05 or (sol_st.get('state') == 'WAITING_SELL' and sol_buy_p > 0):
             pnl_sol = ((price_sol - sol_buy_p) / sol_buy_p) * 100 if sol_buy_p > 0 else 0.0
             pnl_icon = '🟢' if pnl_sol >= 0 else '🔴'
-            msg += f'🔹 SOL: `{sol_balance:,.4f}` (${val_sol:,.2f} USDT) [Tramo {sol_tranches}/3]\n'
+            sol_leg = ' [LEGACY]' if sol_st.get('legacy_position') else ''
+            msg += f'🔹 SOL: `{sol_balance:,.4f}` (${val_sol:,.2f} USDT) [Tramo {sol_tranches}/3]{sol_leg}\n'
             msg += f'🔹 PnL Posición: `{pnl_sol:+.2f}%` {pnl_icon} (Entrada: ${sol_buy_p:.2f})\n'
         else:
             msg += f'🔹 Estado: `En Liquidez (Esperando Compra)`\n'
@@ -218,7 +219,9 @@ def fetch_data():
         if sui_balance > 1.0 or (sui_st.get("state") == "WAITING_SELL" and sui_buy_p > 0):
             pnl_sui = ((price_sui - sui_buy_p) / sui_buy_p) * 100 if sui_buy_p > 0 else 0.0
             pnl_icon = "🟢" if pnl_sui >= 0 else "🔴"
-            msg += f"🔹 SUI: `{sui_balance:,.2f}` (${val_sui:,.2f} USDT) [Tramo {sui_tranches}/3]\n"
+            sui_leg = " [LEGACY]" if sui_st.get("legacy_position") else ""
+            sui_max_tr = 3 if sui_st.get("legacy_position") else 2
+            msg += f"🔹 SUI: `{sui_balance:,.2f}` (${val_sui:,.2f} USDT) [Tramo {sui_tranches}/{sui_max_tr}]{sui_leg}\n"
             msg += f"🔹 PnL Posición: `{pnl_sui:+.2f}%` {pnl_icon} (Entrada: ${sui_buy_p:.4f})\n"
         else:
             msg += f"🔹 Estado: `En Liquidez (Esperando Compra)`\n"
@@ -245,7 +248,8 @@ def fetch_data():
         if pepe_balance > 1000 or (pepe_st.get("state") == "WAITING_SELL" and pepe_buy_p > 0):
             pnl_pepe = ((price_pepe - pepe_buy_p) / pepe_buy_p) * 100 if pepe_buy_p > 0 else 0.0
             pnl_icon = "🟢" if pnl_pepe >= 0 else "🔴"
-            msg += f"🔹 PEPE: `{pepe_balance:,.0f}` (${val_pepe:,.2f} USDT) [Tramo {pepe_tranches}/3]\n"
+            pepe_leg = " [LEGACY]" if pepe_st.get("legacy_position") else ""
+            msg += f"🔹 PEPE: `{pepe_balance:,.0f}` (${val_pepe:,.2f} USDT) [Tramo {pepe_tranches}/3]{pepe_leg}\n"
             msg += f"🔹 PnL Posición: `{pnl_pepe:+.2f}%` {pnl_icon} (Entrada: ${pepe_buy_p:.8f})\n"
         else:
             msg += f"🔹 Estado: `En Liquidez (Esperando Compra)`\n"
