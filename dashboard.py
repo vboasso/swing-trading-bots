@@ -570,14 +570,15 @@ def get_all_bot_data():
     # Enrich parameters for decision sliders
     # Solana (5m calibrated)
     s_sol_info = paper_state_data.get('SOL/USDT', {})
+    sol_is_legacy = bool(s_sol_info.get('legacy_position', False))
     sol_data['tranches_filled'] = s_sol_info.get('tranches_filled', 1 if sol_data['state'] == 'WAITING_SELL' else 0)
     sol_data['max_tranches'] = 3
-    sol_data['take_profit_pct'] = 4.5
+    sol_data['take_profit_pct'] = 1.0 if sol_is_legacy else 4.5
     sol_data['trailing_trigger_pct'] = None
     sol_data['trailing_stop_pnl'] = s_sol_info.get('trailing_stop_pnl')
     sol_data['max_pnl_seen'] = safe_float(s_sol_info.get('max_pnl_seen', 0.0))
     sol_data['rsi_buy'] = 22.0
-    sol_data['next_dca_pnl'] = -2.5 if sol_data['tranches_filled'] == 1 else (-5.0 if sol_data['tranches_filled'] == 2 else None)
+    sol_data['next_dca_pnl'] = (-2.5 if sol_data['tranches_filled'] == 1 else (-5.0 if sol_data['tranches_filled'] == 2 else None)) if not sol_is_legacy else None
 
     # Raven DEX
     r_tr_filled = raven_rst.get("tranches_filled", 1 if raven_data["state"] == "WAITING_SELL" else 0)
@@ -595,8 +596,8 @@ def get_all_bot_data():
     sui_is_legacy = bool(s_live_info.get("legacy_position", False))
     sui_data["tranches_filled"] = s_live_info.get("tranches_filled", 2 if sui_data["state"] == "WAITING_SELL" else 0)
     sui_data["max_tranches"] = 3 if sui_is_legacy else 2
-    sui_data["take_profit_pct"] = 7.5
-    sui_data["trailing_trigger_pct"] = 3.5
+    sui_data["take_profit_pct"] = 1.0 if sui_is_legacy else 7.5
+    sui_data["trailing_trigger_pct"] = None if sui_is_legacy else 3.5
     sui_data["trailing_stop_pnl"] = s_live_info.get("trailing_stop_pnl")
     sui_data["max_pnl_seen"] = safe_float(s_live_info.get("max_pnl_seen", 0.0))
     sui_data["rsi_buy"] = 24.0
@@ -605,15 +606,16 @@ def get_all_bot_data():
 
     # PEPE Meme (15m calibrated)
     p_live_info = paper_state_data.get("PEPE/USDT", {})
+    pepe_is_legacy = bool(p_live_info.get("legacy_position", False))
     pepe_data["tranches_filled"] = p_live_info.get("tranches_filled", 0)
     pepe_data["max_tranches"] = 3
-    pepe_data["take_profit_pct"] = 15.0
-    pepe_data["trailing_trigger_pct"] = 2.5
+    pepe_data["take_profit_pct"] = 1.0 if pepe_is_legacy else 15.0
+    pepe_data["trailing_trigger_pct"] = None if pepe_is_legacy else 2.5
     pepe_data["trailing_stop_pnl"] = p_live_info.get("trailing_stop_pnl")
     pepe_data["max_pnl_seen"] = safe_float(p_live_info.get("max_pnl_seen", 0.0))
     pepe_data["rsi_buy"] = 22.0
     p_tr_val = pepe_data["tranches_filled"]
-    pepe_data["next_dca_pnl"] = -4.0 if p_tr_val == 1 else (-8.0 if p_tr_val == 2 else None)
+    pepe_data["next_dca_pnl"] = (-4.0 if p_tr_val == 1 else (-8.0 if p_tr_val == 2 else None)) if not pepe_is_legacy else None
 
     # Compute Portfolio Exposure
     total_cap = capital_info["current"]

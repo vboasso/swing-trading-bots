@@ -18,6 +18,7 @@ TELEGRAM_CHAT_ID = "305025287"
 STATE_FILE = "/home/vale/paper_bot_state.json"
 HISTORY_FILE = "/home/vale/paper_bot_history.csv"
 TRADES_FILE = "/home/vale/paper_trades.csv"
+LEGACY_TP_PCT = 1.0  # Exit pre-recalibration legacy positions cleanly at +1.0% to free capital for v2 engine
 
 # Quantitative Recalibrated Multi-Pair Engine (Hybrid Option D — Nov 30, 2026)
 # Backtested over 12m multi-regime Bitget history + 30d high-frequency Data Lake (9/9 plateau stability)
@@ -531,8 +532,13 @@ def run_multi_bot_cycle(exchange, state, allowed_timeframes=None, is_hour_end=Fa
             trigger_cooldown = False
             hold_h = _hours_held(p_state, now)
 
+            # Rule 0: Safe Transition exit for pre-recalibration legacy positions (+1.0% clean profit)
+            if is_legacy:
+                if profit_pct >= LEGACY_TP_PCT:
+                    exit_reason = f"Salida Transición Legacy (+{profit_pct:.2f}% >= +{LEGACY_TP_PCT:.1f}%)"
+
             # Rule 1: Fixed Take-Profit milestone
-            if profit_pct >= cfg["take_profit_pct"]:
+            elif profit_pct >= cfg["take_profit_pct"]:
                 exit_reason = f"Target alcanzado (+{profit_pct:.2f}% >= +{cfg['take_profit_pct']}%)"
 
             # Rule 2: Trailing Stop with Hard Profit Floor & Flash-Dump Defense
@@ -630,7 +636,7 @@ def run_multi_bot_cycle(exchange, state, allowed_timeframes=None, is_hour_end=Fa
                     f"💰 Saldo actual: `${p_state['usdt_balance']:.2f} USDT`{cd_line}"
                 )
             else:
-                leg_tag = " [LEGACY]" if is_legacy else f" [Hold {hold_h:.1f}h/{int(cfg['time_stop_hours'])}h]"
+                leg_tag = f" [LEGACY TP +{LEGACY_TP_PCT:.1f}%]" if is_legacy else f" [Hold {hold_h:.1f}h/{int(cfg['time_stop_hours'])}h]"
                 tr_denom = 3 if is_legacy else max_tranches
                 t_info = f" (Tranches: {tranches}/{tr_denom}, Peak: +{p_state.get('max_pnl_seen', 0.0):.1f}%{leg_tag})"
                 logging.info(f"[{mode} {token_name} {tf}] ${price:.6f} | RSI: {rsi:.2f} | WAITING_SELL | PnL: {profit_pct:+.2f}%{t_info}")
@@ -651,7 +657,7 @@ def main():
         "☀️ *SOL (`5m`):* RSI<22 | 3T (2,5/5%) | TP +4,5% | Time-Stop 48h (solo pérdida)\n"
         "🟢 *SUI (`15m`):* RSI<24+Rebote | 2T (2,5%) | Trailing +3,5% / TP +7,5% | Time-Stop 36h\n"
         "🐸 *PEPE (`15m`):* RSI<22 | 3T (4/8%) | Trailing +2,5% | Time-Stop 48h\n"
-        "🛡️ Filtro tendencia 4h + SL catástrofe 1h (-8%) | Posiciones previas en Transición Segura."
+        "🛡️ Filtro tendencia 4h + SL catástrofe 1h (-8%) | Posiciones previas [LEGACY] cierran en +1,0%."
     )
 
     exchange = ccxt.bitget({
