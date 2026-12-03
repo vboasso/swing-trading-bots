@@ -261,7 +261,7 @@ def fetch_data():
     # ================= 5. LIQUIDEZ Y PORTFOLIO SUMMARY =================
     total_capital += usdt_total_free
     msg += f"💵 *USDT Total en Bitget:* `${usdt_total_free:,.2f} USDT`\n"
-    msg += f"   *(Asignado: $110.00 SUI | $89.20 PEPE | $140.00 SOL)*\n\n"
+    msg += f"   *(Libre asignado: ${sui_usdt_alloc:.2f} SUI | ${pepe_usdt_alloc:.2f} PEPE | ${sol_usdt_alloc:.2f} SOL)*\n\n"
 
     pct_daily, pct_weekly, pct_total, initial_cap = calculate_variations(total_capital)
     
