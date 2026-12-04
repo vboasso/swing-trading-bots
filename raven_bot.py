@@ -272,7 +272,7 @@ def execute_buy(current_price, pct_of_balance=0.60, tranche_idx=1):
             
         logging.info(f"Real buy price Tranche {tranche_idx}: ${real_price:.8f} (Tokens: {tokens_received:,.2f})")
         send_telegram_message(
-            f"🟢 *COMPRA DE RAVEN EJECUTADA (Tramo {tranche_idx}/2)*\n"
+            f"🔵 *COMPRA DE RAVEN EJECUTADA (Tramo {tranche_idx}/2)*\n"
             f"🔹 Inversión: `{human_bnb:.4f} BNB` (${usd_spent:.2f} USD)\n"
             f"🔹 Recibidos: `{tokens_received:,.2f} RAVEN`\n"
             f"📈 *Precio real tramo:* `${real_price:.8f}`\n"
@@ -365,13 +365,16 @@ def execute_sell(current_price, reason="Take Profit", buy_price=0.0):
         real_sell_price = (usd_received / human_raven) if human_raven > 0 else current_price
         pnl_pct = ((real_sell_price - buy_price) / buy_price) * 100 if buy_price > 0 else 0.0
         
+        sell_icon = "💰" if pnl_pct >= 0 else "🔴"
+        sell_title = "VENTA DE RAVEN EN GANANCIA" if pnl_pct >= 0 else "VENTA DE RAVEN EN PÉRDIDA"
+        pnl_icon = "🟢" if pnl_pct >= 0 else "🔴"
         send_telegram_message(
-            f"🔴 *VENTA DE RAVEN EJECUTADA*\n"
+            f"{sell_icon} *{sell_title}*\n"
             f"🔹 Motivo: `{reason}`\n"
             f"🔹 Tokens vendidos: `{human_raven:,.2f} RAVEN`\n"
             f"🔹 BNB recibido: `{bnb_received:.4f} BNB` (${usd_received:.2f} USD)\n"
             f"📈 *Precio real de venta:* `${real_sell_price:.8f}`\n"
-            f"📊 *Resultado:* `{pnl_pct:+.2f}%`\n"
+            f"📊 *Resultado:* `{pnl_pct:+.2f}%` {pnl_icon}\n"
             f"🔗 Hash: `{web3.to_hex(tx_hash)}`"
         )
         try:
@@ -495,7 +498,7 @@ def main():
                                 
                                 logging.info(f"Tranche 2 RAVEN Success: New Avg Price: ${new_avg_price:.8f}")
                                 send_telegram_message(
-                                    f"🟢 *COMPRA RAVEN (Tramo 2/2 DCA EJECUTADO)*\n"
+                                    f"🔵 *COMPRA RAVEN (Tramo 2/2 DCA EJECUTADO)*\n"
                                     f"🔹 Inversión: `{bnb_spent2:.4f} BNB`\n"
                                     f"🔹 Tokens agregados: `{tokens2:,.2f} RAVEN`\n"
                                     f"📊 *Precio Promedio Ponderado:* `${new_avg_price:.8f}`"

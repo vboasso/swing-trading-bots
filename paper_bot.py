@@ -438,14 +438,14 @@ def run_multi_bot_cycle(exchange, state, allowed_timeframes=None, is_hour_end=Fa
                     pass
 
                 log_trade(symbol, "BUY", real_p, tokens_bought, usdt_to_spend, mode=mode)
-                logging.info(f"🟢 [{mode} {token_name} {tf}] COMPRA Tramo 1/{max_tranches} a ${real_p:.6f} | RSI: {rsi:.2f} | slope4h: {slope4h}")
+                logging.info(f"🔵 [{mode} {token_name} {tf}] COMPRA Tramo 1/{max_tranches} a ${real_p:.6f} | RSI: {rsi:.2f} | slope4h: {slope4h}")
                 trail_txt = (
                     f"Trailing desde `+{cfg['trailing_trigger_pct']}%` (piso `+{cfg['trailing_floor_pct']}%`)"
                     if cfg.get("trailing_trigger_pct") is not None
                     else f"TP fijo `+{cfg['take_profit_pct']}%`"
                 )
                 send_telegram(
-                    f"🟢 *[{mode} {token_name} {tf}] COMPRA (Tramo 1/{max_tranches} EJECUTADO)*\n"
+                    f"🔵 *[{mode} {token_name} {tf}] COMPRA (Tramo 1/{max_tranches} EJECUTADO)*\n"
                     f"🔹 Inversión: `${usdt_to_spend:.2f} USDT`\n"
                     f"🔹 Precio: `${real_p:.6f}`\n"
                     f"🔹 RSI: `{rsi:.2f}` (Filtro 4h: `{slope4h:+.2f}%`)\n"
@@ -507,9 +507,9 @@ def run_multi_bot_cycle(exchange, state, allowed_timeframes=None, is_hour_end=Fa
                     save_state(state)
 
                     log_trade(symbol, "BUY", real_p, tokens_bought, usdt_to_spend, mode=mode)
-                    logging.info(f"🟢 [{mode} {token_name} {tf}] COMPRA DCA Tramo {tranches}/{max_tranches} a ${real_p:.6f} | Nuevo Promedio: ${new_avg:.6f}")
+                    logging.info(f"🔵 [{mode} {token_name} {tf}] COMPRA DCA Tramo {tranches}/{max_tranches} a ${real_p:.6f} | Nuevo Promedio: ${new_avg:.6f}")
                     send_telegram(
-                        f"🟢 *[{mode} {token_name} {tf}] COMPRA DCA (Tramo {tranches}/{max_tranches})*\n"
+                        f"🔵 *[{mode} {token_name} {tf}] COMPRA DCA (Tramo {tranches}/{max_tranches})*\n"
                         f"🔹 Inversión: `${usdt_to_spend:.2f} USDT`\n"
                         f"🔹 Precio nuevo tramo: `${real_p:.6f}`\n"
                         f"📊 *Nuevo Precio Promedio:* `${new_avg:.6f}`\n"
@@ -624,11 +624,14 @@ def run_multi_bot_cycle(exchange, state, allowed_timeframes=None, is_hour_end=Fa
                     pass
 
                 log_trade(symbol, "SELL", real_sell_p, tokens_to_sell, net_usdt, real_pnl_pct, mode=mode)
-                pnl_icon = "🟢" if pnl_usd >= 0 else "🔴"
+                is_win = pnl_usd >= 0
+                sell_icon = "💰" if is_win else "🔴"
+                sell_title = "VENTA EN GANANCIA" if is_win else "VENTA EN PÉRDIDA"
+                pnl_icon = "🟢" if is_win else "🔴"
                 cd_line = f"\n⏳ Cooldown hasta: `{p_state['cooldown_until']}`" if p_state["cooldown_until"] else ""
-                logging.info(f"🔴 [{mode} {token_name} {tf}] VENTA a ${real_sell_p:.6f} | PnL: {real_pnl_pct:+.2f}% | Motivo: {exit_reason}")
+                logging.info(f"{sell_icon} [{mode} {token_name} {tf}] {sell_title} a ${real_sell_p:.6f} | PnL: {real_pnl_pct:+.2f}% | Motivo: {exit_reason}")
                 send_telegram(
-                    f"🔴 *[{mode} {token_name} {tf}] VENTA EJECUTADA*\n"
+                    f"{sell_icon} *[{mode} {token_name} {tf}] {sell_title}*\n"
                     f"🔹 Precio de venta: `${real_sell_p:.6f}`\n"
                     f"🔹 Motivo: `{exit_reason}`\n"
                     f"📈 *Rendimiento:* `{real_pnl_pct:+.2f}%` {pnl_icon}\n"
