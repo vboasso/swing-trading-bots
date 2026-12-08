@@ -505,7 +505,8 @@ def get_all_bot_data():
         s_st = s_live.get("state", "WAITING_BUY") if s_tok > 0 else "WAITING_BUY"
         sui_data["state"] = s_st
         s_tr = s_live.get("tranches_filled", 1)
-        sui_data["state_label"] = f"En Posición (Esperando Venta) [Tramo {s_tr}/3]" if s_st == "WAITING_SELL" else "En Liquidez (Esperando Compra)"
+        s_max_tr = 3 if s_live.get("legacy_position") else 2
+        sui_data["state_label"] = f"En Posición (Esperando Venta) [Tramo {s_tr}/{s_max_tr}]" if s_st == "WAITING_SELL" else "En Liquidez (Esperando Compra)"
         if s_st == "WAITING_SELL" and sui_data["buy_price"] > 0 and sui_data["price"] > 0:
             sui_data["pnl_pct"] = round(((sui_data["price"] - sui_data["buy_price"]) / sui_data["buy_price"]) * 100, 2)
         else:
@@ -567,53 +568,121 @@ def get_all_bot_data():
         except Exception:
             pass
 
-    # Enrich parameters for decision sliders
+    # Enrich parameters for decision sliders (v2 calibrated engine)
+    now_dt = datetime.now()
+
+    def _calc_hold_and_cd(info_dict):
+        hold_h = 0.0
+        bt_str = info_dict.get("buy_time")
+        if bt_str:
+            try:
+                bt_dt = datetime.strptime(bt_str, "%Y-%m-%d %H:%M:%S")
+                hold_h = round(max(0.0, (now_dt - bt_dt).total_seconds() / 3600.0), 1)
+            except Exception:
+                pass
+        cd_str = info_dict.get("cooldown_until")
+        in_cd = False
+        if cd_str:
+            try:
+                in_cd = now_dt < datetime.strptime(cd_str, "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                pass
+        return hold_h, cd_str, in_cd
+
     # Solana (5m calibrated)
     s_sol_info = paper_state_data.get('SOL/USDT', {})
     sol_is_legacy = bool(s_sol_info.get('legacy_position', False))
+    sol_hold_h, sol_cd, sol_in_cd = _calc_hold_and_cd(s_sol_info)
+    sol_data['timeframe'] = '5m'
     sol_data['tranches_filled'] = s_sol_info.get('tranches_filled', 1 if sol_data['state'] == 'WAITING_SELL' else 0)
     sol_data['max_tranches'] = 3
     sol_data['take_profit_pct'] = 1.0 if sol_is_legacy else 4.5
     sol_data['trailing_trigger_pct'] = None
+    sol_data['trailing_floor_pct'] = None
     sol_data['trailing_stop_pnl'] = s_sol_info.get('trailing_stop_pnl')
     sol_data['max_pnl_seen'] = safe_float(s_sol_info.get('max_pnl_seen', 0.0))
     sol_data['rsi_buy'] = 22.0
+    sol_data['confirm_bounce'] = False
+    sol_data['min_slope4h'] = -1.5
+    sol_data['time_stop_hours'] = None if sol_is_legacy else 48
+    sol_data['time_stop_mode'] = 'loss_only'
+    sol_data['disaster_sl_pct'] = None if sol_is_legacy else 8.0
+    sol_data['hold_hours'] = sol_hold_h
+    sol_data['cooldown_until'] = sol_cd
+    sol_data['in_cooldown'] = sol_in_cd
+    sol_data['legacy_position'] = sol_is_legacy
     sol_data['next_dca_pnl'] = (-2.5 if sol_data['tranches_filled'] == 1 else (-5.0 if sol_data['tranches_filled'] == 2 else None)) if not sol_is_legacy else None
 
     # Raven DEX
     r_tr_filled = raven_rst.get("tranches_filled", 1 if raven_data["state"] == "WAITING_SELL" else 0)
+    r_hold_h, _, _ = _calc_hold_and_cd(raven_rst)
+    raven_data["timeframe"] = "DEX"
     raven_data["tranches_filled"] = r_tr_filled
     raven_data["max_tranches"] = 2
     raven_data["take_profit_pct"] = 15.0
     raven_data["trailing_trigger_pct"] = 10.0
+    raven_data["trailing_floor_pct"] = 3.0
     raven_data["trailing_stop_pnl"] = raven_rst.get("trailing_stop_pnl")
     raven_data["max_pnl_seen"] = safe_float(raven_rst.get("max_pnl_seen", 0.0))
     raven_data["rsi_buy"] = 28.0
+    raven_data["confirm_bounce"] = False
+    raven_data["min_slope4h"] = None
+    raven_data["time_stop_hours"] = None
+    raven_data["time_stop_mode"] = None
+    raven_data["disaster_sl_pct"] = None
+    raven_data["hold_hours"] = r_hold_h
+    raven_data["cooldown_until"] = None
+    raven_data["in_cooldown"] = False
+    raven_data["legacy_position"] = False
     raven_data["next_dca_pnl"] = -6.0 if r_tr_filled == 1 else None
 
     # SUI Network (15m calibrated: 2 tranches on new positions, 3 on legacy)
     s_live_info = paper_state_data.get("SUI/USDT", {})
     sui_is_legacy = bool(s_live_info.get("legacy_position", False))
+    sui_hold_h, sui_cd, sui_in_cd = _calc_hold_and_cd(s_live_info)
+    sui_data["timeframe"] = "15m"
     sui_data["tranches_filled"] = s_live_info.get("tranches_filled", 2 if sui_data["state"] == "WAITING_SELL" else 0)
     sui_data["max_tranches"] = 3 if sui_is_legacy else 2
     sui_data["take_profit_pct"] = 1.0 if sui_is_legacy else 7.5
     sui_data["trailing_trigger_pct"] = None if sui_is_legacy else 3.5
+    sui_data["trailing_floor_pct"] = None if sui_is_legacy else 1.5
     sui_data["trailing_stop_pnl"] = s_live_info.get("trailing_stop_pnl")
     sui_data["max_pnl_seen"] = safe_float(s_live_info.get("max_pnl_seen", 0.0))
     sui_data["rsi_buy"] = 24.0
+    sui_data["confirm_bounce"] = True
+    sui_data["min_slope4h"] = -2.0
+    sui_data["time_stop_hours"] = None if sui_is_legacy else 36
+    sui_data["time_stop_mode"] = "hard"
+    sui_data["disaster_sl_pct"] = None if sui_is_legacy else 8.0
+    sui_data["hold_hours"] = sui_hold_h
+    sui_data["cooldown_until"] = sui_cd
+    sui_data["in_cooldown"] = sui_in_cd
+    sui_data["legacy_position"] = sui_is_legacy
     s_tr_val = sui_data["tranches_filled"]
     sui_data["next_dca_pnl"] = (-2.5 if s_tr_val == 1 else None) if not sui_is_legacy else None
 
     # PEPE Meme (15m calibrated)
     p_live_info = paper_state_data.get("PEPE/USDT", {})
     pepe_is_legacy = bool(p_live_info.get("legacy_position", False))
+    pepe_hold_h, pepe_cd, pepe_in_cd = _calc_hold_and_cd(p_live_info)
+    pepe_data["timeframe"] = "15m"
     pepe_data["tranches_filled"] = p_live_info.get("tranches_filled", 0)
     pepe_data["max_tranches"] = 3
     pepe_data["take_profit_pct"] = 1.0 if pepe_is_legacy else 15.0
     pepe_data["trailing_trigger_pct"] = None if pepe_is_legacy else 2.5
+    pepe_data["trailing_floor_pct"] = None if pepe_is_legacy else 1.0
     pepe_data["trailing_stop_pnl"] = p_live_info.get("trailing_stop_pnl")
     pepe_data["max_pnl_seen"] = safe_float(p_live_info.get("max_pnl_seen", 0.0))
     pepe_data["rsi_buy"] = 22.0
+    pepe_data["confirm_bounce"] = False
+    pepe_data["min_slope4h"] = -2.0
+    pepe_data["time_stop_hours"] = None if pepe_is_legacy else 48
+    pepe_data["time_stop_mode"] = "hard"
+    pepe_data["disaster_sl_pct"] = None if pepe_is_legacy else 8.0
+    pepe_data["hold_hours"] = pepe_hold_h
+    pepe_data["cooldown_until"] = pepe_cd
+    pepe_data["in_cooldown"] = pepe_in_cd
+    pepe_data["legacy_position"] = pepe_is_legacy
     p_tr_val = pepe_data["tranches_filled"]
     pepe_data["next_dca_pnl"] = (-4.0 if p_tr_val == 1 else (-8.0 if p_tr_val == 2 else None)) if not pepe_is_legacy else None
 
@@ -1912,28 +1981,43 @@ HTML_PAGE = """<!DOCTYPE html>
       let subRight = "";
       let subCenter = "";
 
-      const icon = b.id === "pepe" ? "🐸" : (b.id === "sui" ? "💧" : (b.id === "pi" ? "🥧" : "🦅"));
+      const icon = b.id === "pepe" ? "🐸" : (b.id === "sui" ? "🟢" : (b.id === "sol" ? "☀️" : "🦅"));
+      const tfTag = b.timeframe ? `<span style="font-size:0.62rem;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,0.15);color:var(--text-muted);font-family:var(--font-mono);margin-left:4px">${b.timeframe}</span>` : "";
+      const trFilled = b.tranches_filled || 1;
+      const maxTr = b.max_tranches || 3;
+      const holdStr = (b.time_stop_hours != null)
+        ? `⏱️ ${Number(b.hold_hours || 0).toFixed(1)}h / ${b.time_stop_hours}h${b.time_stop_mode === "loss_only" ? " (pérd.)" : ""}`
+        : `Costo: ${b.buy_price_formatted}`;
 
-      // 1. WAITING_BUY
+      // 1. WAITING_BUY (including Cooldown & v2 entry filters)
       if (b.state === "WAITING_BUY") {
-        stateBadge = `<span class="badge-status badge-waiting-buy">Esperando Compra</span>`;
-        const targetRsi = b.rsi_buy || (b.id === "raven" ? 30.0 : 28.0);
+        const targetRsi = b.rsi_buy || 22.0;
         const rsi = Math.max(0, Math.min(100, b.rsi || 50));
         const ptsLeft = rsi - targetRsi;
         const isTrigger = ptsLeft <= 0;
-        
-        const pinColor = isTrigger ? "var(--accent-green)" : (ptsLeft <= 8 ? "var(--accent-cyan)" : "var(--accent-red)");
-        const pinText = isTrigger ? "¡ZONA COMPRA!" : `RSI ${rsi.toFixed(1)} (a ${ptsLeft.toFixed(1)} pts)`;
 
+        if (b.in_cooldown && b.cooldown_until) {
+          const cdTime = String(b.cooldown_until).slice(11, 16);
+          stateBadge = `<span class="badge-status" style="background:rgba(245,158,11,0.15);color:var(--accent-amber);border:1px solid var(--accent-amber)">⏳ Cooldown ${cdTime}</span>`;
+        } else {
+          stateBadge = `<span class="badge-status badge-waiting-buy">${isTrigger && b.confirm_bounce ? "Esperando Rebote" : "Esperando Compra"}</span>`;
+        }
+
+        const pinColor = b.in_cooldown ? "var(--accent-amber)" : (isTrigger ? "var(--accent-green)" : (ptsLeft <= 8 ? "var(--accent-cyan)" : "var(--accent-red)"));
+        const pinText = b.in_cooldown
+          ? `PAUSA (RSI ${rsi.toFixed(1)})`
+          : (isTrigger ? (b.confirm_bounce ? "¡RSI OK · REBOTE!" : "¡ZONA COMPRA!") : `RSI ${rsi.toFixed(1)} (a ${ptsLeft.toFixed(1)} pts)`);
+
+        const buyZonePct = Math.max(20, Math.min(35, targetRsi));
         trackContent = `
-          <div style="width:30%;height:100%;background:rgba(16,185,129,0.3);border-right:2px solid var(--accent-green);display:flex;align-items:center;padding-left:6px">
-            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">≤${targetRsi} COMPRA</span>
+          <div style="width:${buyZonePct}%;height:100%;background:rgba(16,185,129,0.3);border-right:2px solid var(--accent-green);display:flex;align-items:center;padding-left:6px">
+            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">≤${targetRsi}${b.confirm_bounce ? " +Reb" : " COMPRA"}</span>
           </div>
-          <div style="width:40%;height:100%;background:rgba(30,41,59,0.4);display:flex;align-items:center;justify-content:center">
+          <div style="width:${100 - buyZonePct - 25}%;height:100%;background:rgba(30,41,59,0.4);display:flex;align-items:center;justify-content:center">
             <span style="font-size:0.56rem;color:var(--text-dim)">50</span>
           </div>
-          <div style="width:30%;height:100%;background:rgba(239,68,68,0.25);border-left:2px solid var(--accent-red);display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
-            <span style="font-size:0.56rem;color:var(--accent-red);font-weight:600">≥70</span>
+          <div style="width:25%;height:100%;background:rgba(239,68,68,0.2);border-left:2px solid var(--accent-red);display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
+            <span style="font-size:0.56rem;color:var(--accent-red);font-weight:600">≥75</span>
           </div>
         `;
 
@@ -1945,28 +2029,61 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         `;
 
-        subLeft = `<span style="color:var(--accent-green)">🎯 Gatillo: RSI ≤ ${targetRsi}</span>`;
+        subLeft = `<span style="color:var(--accent-green)">🎯 RSI ≤ ${targetRsi}${b.confirm_bounce ? " + Rebote" : ""}</span>`;
+        if (b.min_slope4h != null) {
+          subCenter = `<span style="color:var(--text-muted)">🛡️ 4h ≥ ${b.min_slope4h}%</span>`;
+        }
         subRight = `<span>Saldo: <strong>${Number(b.quote_balance).toFixed(2)} ${b.quote_symbol}</strong></span>`;
       }
-      // 2. WAITING_SELL INTERMEDIATE (Tranches < Max)
-      else if (b.state === "WAITING_SELL" && (b.tranches_filled || 1) < (b.max_tranches || 3)) {
-        const trFilled = b.tranches_filled || 1;
-        const maxTr = b.max_tranches || 3;
+      // 2. WAITING_SELL WITH TRAILING STOP ACTIVE (Evaluated BEFORE tranche split so T1/T2 trailing shows!)
+      else if (b.state === "WAITING_SELL" && b.trailing_stop_pnl != null) {
+        stateBadge = `<span class="badge-status badge-waiting-sell" style="background:rgba(16,185,129,0.15);color:var(--accent-green);border-color:var(--accent-green)">Trailing Activo 🚀 (T${trFilled}/${maxTr})</span>`;
+        const pnl = b.pnl_pct || 0.0;
+        const stopLvl = Number(b.trailing_stop_pnl);
+        const peak = Math.max(Number(b.max_pnl_seen || pnl), stopLvl + 0.5);
+        const span = Math.max(0.5, peak - stopLvl);
+        const rawPin = 20 + ((pnl - stopLvl) / span) * 65;
+        const clampedPin = Math.max(16, Math.min(84, rawPin));
+
+        trackContent = `
+          <div style="width:30%;height:100%;background:rgba(16,185,129,0.28);border-left:3px solid var(--accent-green);display:flex;align-items:center;padding-left:6px">
+            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">STOP +${stopLvl.toFixed(1)}%</span>
+          </div>
+          <div style="width:70%;height:100%;background:linear-gradient(to right, rgba(16,185,129,0.25), rgba(6,182,212,0.3));display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
+            <span style="font-size:0.56rem;color:var(--accent-cyan);font-weight:600">PICO +${peak.toFixed(1)}%</span>
+          </div>
+        `;
+
+        pinHtml = `
+          <div class="slider-pin" style="left:${clampedPin}%">
+            <div class="slider-pin-badge" style="background:var(--accent-green)">+${pnl.toFixed(2)}%</div>
+            <div class="slider-pin-arrow" style="background:var(--accent-green)"></div>
+          </div>
+        `;
+
+        subLeft = `<span style="color:var(--accent-green)">🛡️ Stop Trailing: <strong>+${stopLvl.toFixed(1)}%</strong></span>`;
+        subCenter = `<span style="color:var(--text-muted)">${holdStr}</span>`;
+        subRight = `<span style="color:var(--accent-cyan)">Pico: <strong>+${peak.toFixed(1)}%</strong></span>`;
+      }
+      // 3. WAITING_SELL INTERMEDIATE (Tranches < Max, no Trailing yet)
+      else if (b.state === "WAITING_SELL" && trFilled < maxTr) {
         stateBadge = `<span class="badge-status badge-waiting-sell">Posición (Tramo ${trFilled}/${maxTr})</span>`;
 
-        const nextDrop = Math.abs(b.next_dca_pnl || 4.0);
-        const tp = b.take_profit_pct || 8.0;
+        const nextDrop = Math.abs(b.next_dca_pnl || 3.0);
+        const hasTrail = b.trailing_trigger_pct != null;
+        const effTarget = hasTrail ? Number(b.trailing_trigger_pct) : Number(b.take_profit_pct || 4.5);
+        const targetLbl = hasTrail ? `TRAIL +${effTarget}%` : `TP +${effTarget}%`;
         const pnl = b.pnl_pct || 0.0;
 
         let pinPct = 50;
         if (pnl < 0) {
           pinPct = 50 + (pnl / nextDrop) * 40;
         } else {
-          pinPct = 50 + (pnl / tp) * 40;
+          pinPct = 50 + (pnl / effTarget) * 40;
         }
         const clampedPin = Math.max(16, Math.min(84, pinPct));
 
-        const pinColor = pnl >= 0 ? "var(--accent-green)" : (pnl >= -nextDrop/2 ? "var(--accent-amber)" : "var(--accent-red)");
+        const pinColor = pnl >= 0 ? "var(--accent-green)" : (pnl >= -nextDrop / 2 ? "var(--accent-amber)" : "var(--accent-red)");
         const pinText = `${b.symbol.split('/')[0]} ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}%`;
 
         trackContent = `
@@ -1975,7 +2092,7 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;background:#cbd5e1;z-index:5" title="Entrada"></div>
           <div style="width:50%;height:100%;background:linear-gradient(to left, rgba(16,185,129,0.35), rgba(30,41,59,0.3));border-right:3px solid var(--accent-green);display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
-            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">TP +${tp}% ►</span>
+            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">${targetLbl} ►</span>
           </div>
         `;
 
@@ -1986,36 +2103,38 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         `;
 
-        const distDca = (pnl - (-nextDrop)).toFixed(1);
-        const distTp = (tp - pnl).toFixed(1);
-        subLeft = `<span style="color:var(--accent-cyan)">A Tramo ${trFilled+1}: <strong>-${distDca}%</strong></span>`;
-        subCenter = `<span>Costo: ${b.buy_price_formatted}</span>`;
-        subRight = `<span style="color:var(--accent-green)">A Venta: <strong>+${distTp}%</strong></span>`;
+        const distDca = Math.max(0, pnl - (-nextDrop)).toFixed(1);
+        const distTarget = Math.max(0, effTarget - pnl).toFixed(1);
+        subLeft = `<span style="color:var(--accent-cyan)">A T${trFilled+1}: <strong>-${distDca}%</strong></span>`;
+        subCenter = `<span style="color:var(--text-muted)">${holdStr}</span>`;
+        subRight = `<span style="color:var(--accent-green)">A ${hasTrail ? "Trailing" : "TP"}: <strong>+${distTarget}%</strong></span>`;
       }
-      // 3. WAITING_SELL FULL (Tranches filled, no Trailing yet)
-      else if (b.state === "WAITING_SELL" && (!b.trailing_stop_pnl)) {
-        const trFilled = b.tranches_filled || (b.max_tranches || 3);
-        const maxTr = b.max_tranches || 3;
+      // 4. WAITING_SELL FULL (All tranches filled, no Trailing yet — shows 1h Disaster SL & Time-Stop!)
+      else {
         stateBadge = `<span class="badge-status badge-waiting-sell">Cupo Completo (${trFilled}/${maxTr})</span>`;
 
         const pnl = b.pnl_pct || 0.0;
-        const tp = b.take_profit_pct || 8.0;
+        const hasTrail = b.trailing_trigger_pct != null;
+        const effTarget = hasTrail ? Number(b.trailing_trigger_pct) : Number(b.take_profit_pct || 4.5);
+        const targetLbl = hasTrail ? `TRAIL +${effTarget}%` : `TP +${effTarget}%`;
+        const hasSl = b.disaster_sl_pct != null;
+        const minScale = hasSl ? -Number(b.disaster_sl_pct) : -20.0;
+        const leftLbl = hasSl ? `◄ SL 1h -${b.disaster_sl_pct}%` : "RETRACCIÓN";
 
-        const minScale = -16.0;
-        let pinPct = ((pnl - minScale) / (tp - minScale)) * 100;
+        let pinPct = ((pnl - minScale) / (effTarget - minScale)) * 100;
         const clampedPin = Math.max(16, Math.min(84, pinPct));
+        const zeroPct = Math.max(20, Math.min(80, ((0.0 - minScale) / (effTarget - minScale)) * 100));
 
-        const zeroPct = ((0.0 - minScale) / (tp - minScale)) * 100;
-        const pinColor = pnl >= 0 ? "var(--accent-green)" : (pnl >= -8 ? "var(--accent-amber)" : "var(--accent-red)");
+        const pinColor = pnl >= 0 ? "var(--accent-green)" : (pnl >= minScale * 0.5 ? "var(--accent-amber)" : "var(--accent-red)");
         const pinText = `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}% (${b.price_formatted})`;
 
         trackContent = `
-          <div style="width:${zeroPct}%;height:100%;background:rgba(239,68,68,0.2);display:flex;align-items:center;padding-left:6px">
-            <span style="font-size:0.56rem;color:var(--accent-red);font-weight:600">RETRACCIÓN</span>
+          <div style="width:${zeroPct}%;height:100%;background:rgba(239,68,68,0.22);${hasSl ? 'border-left:3px solid var(--accent-red);' : ''}display:flex;align-items:center;padding-left:6px">
+            <span style="font-size:0.56rem;color:var(--accent-red);font-weight:700">${leftLbl}</span>
           </div>
           <div style="position:absolute;left:${zeroPct}%;top:0;bottom:0;width:2px;background:#cbd5e1;z-index:5" title="Break-even / Costo Medio"></div>
           <div style="width:${100 - zeroPct}%;height:100%;background:rgba(16,185,129,0.3);border-right:3px solid var(--accent-green);display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
-            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">TARGET +${tp}%</span>
+            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">${targetLbl} ►</span>
           </div>
         `;
 
@@ -2026,42 +2145,21 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         `;
 
-        const toBreakeven = Math.abs(pnl).toFixed(1);
-        const toTarget = (tp - pnl).toFixed(1);
-        subLeft = `<span style="color:var(--accent-amber)">Break-even: <strong>+${toBreakeven}%</strong></span>`;
-        subRight = `<span style="color:var(--accent-green)">Target TP: <strong>+${toTarget}%</strong></span>`;
-      }
-      // 4. WAITING_SELL WITH TRAILING STOP
-      else {
-        stateBadge = `<span class="badge-status badge-waiting-sell" style="background:rgba(16,185,129,0.15);color:var(--accent-green);border-color:var(--accent-green)">Trailing Activo 🚀</span>`;
-        const pnl = b.pnl_pct || 0.0;
-        const floor = b.trailing_stop_pnl || 1.5;
-        const peak = b.max_pnl_seen || pnl;
-
-        trackContent = `
-          <div style="width:50%;height:100%;background:rgba(16,185,129,0.3);border-left:3px solid var(--accent-green);display:flex;align-items:center;padding-left:6px">
-            <span style="font-size:0.56rem;font-weight:700;color:var(--accent-green)">PISO +${Number(floor).toFixed(1)}%</span>
-          </div>
-          <div style="width:50%;height:100%;background:linear-gradient(to right, rgba(16,185,129,0.3), rgba(6,182,212,0.3));display:flex;align-items:center;justify-content:flex-end;padding-right:6px">
-            <span style="font-size:0.56rem;color:var(--accent-cyan);font-weight:600">PICO +${Number(peak).toFixed(1)}%</span>
-          </div>
-        `;
-
-        pinHtml = `
-          <div class="slider-pin" style="left:72%">
-            <div class="slider-pin-badge" style="background:var(--accent-green)">+${pnl.toFixed(2)}%</div>
-            <div class="slider-pin-arrow" style="background:var(--accent-green)"></div>
-          </div>
-        `;
-
-        subLeft = `<span style="color:var(--accent-green)">🛡️ Piso Asegurado: <strong>+${Number(floor).toFixed(1)}%</strong></span>`;
-        subRight = `<span style="color:var(--accent-cyan)">Pico Visto: <strong>+${Number(peak).toFixed(1)}%</strong></span>`;
+        const distTarget = Math.max(0, effTarget - pnl).toFixed(1);
+        if (hasSl) {
+          const distSl = Math.max(0, pnl - minScale).toFixed(1);
+          subLeft = `<span style="color:var(--accent-red)">🛡️ SL 1h: <strong>-${b.disaster_sl_pct}%</strong> (a ${distSl}%)</span>`;
+        } else {
+          subLeft = `<span style="color:var(--accent-amber)">Break-even: <strong>${pnl < 0 ? '+' + Math.abs(pnl).toFixed(1) : '0.0'}%</strong></span>`;
+        }
+        subCenter = `<span style="color:var(--text-muted)">${holdStr}</span>`;
+        subRight = `<span style="color:var(--accent-green)">A ${hasTrail ? "Trailing" : "TP"}: <strong>+${distTarget}%</strong></span>`;
       }
 
       html += `
         <div class="slider-box">
           <div class="slider-top">
-            <span class="slider-sym"><span>${icon}</span> ${b.symbol}</span>
+            <span class="slider-sym"><span>${icon}</span> ${b.symbol}${tfTag}</span>
             ${stateBadge}
           </div>
           <div class="slider-track-wrap">
@@ -2095,7 +2193,7 @@ HTML_PAGE = """<!DOCTYPE html>
     trades.forEach(t => {
       const isSell = t.action.toUpperCase() === "SELL";
       const badgeClass = isSell ? "badge-sell" : "badge-buy";
-      const icon = t.symbol.includes("PEPE") ? "🐸" : (t.symbol.includes("SUI") ? "💧" : (t.symbol.includes("PI") ? "🥧" : "🦅"));
+      const icon = t.symbol.includes("PEPE") ? "🐸" : (t.symbol.includes("SUI") ? "🟢" : (t.symbol.includes("SOL") ? "☀️" : (t.symbol.includes("PI") ? "🥧" : "🦅")));
       
       let resText = "—";
       let resColor = "color:var(--text-dim)";
