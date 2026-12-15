@@ -7,6 +7,10 @@ import requests
 import ccxt
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 load_dotenv("/home/vale/.env")
 
@@ -16,6 +20,7 @@ TELEGRAM_TOKEN = "8864696569:AAH77c3tRbpYpDdaccF2q_pVtwf6pXy1U5A"
 TELEGRAM_CHAT_ID = "305025287"
 
 STATE_FILE = "/home/vale/paper_bot_state.json"
+STATE_LOCK_FILE = "/tmp/paper_bot_state.lock"
 HISTORY_FILE = "/home/vale/paper_bot_history.csv"
 TRADES_FILE = "/home/vale/paper_trades.csv"
 LEGACY_TP_PCT = 1.0  # Exit pre-recalibration legacy positions cleanly at +1.0% to free capital for v2 engine
@@ -125,16 +130,25 @@ def _default_pair_state(cfg):
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
-            with open(STATE_FILE, "r") as f:
-                state = json.load(f)
-                for symbol, cfg in PAIRS.items():
-                    if symbol not in state:
-                        state[symbol] = _default_pair_state(cfg)
-                    else:
-                        state[symbol]["mode"] = cfg["mode"]
-                        state[symbol].setdefault("cooldown_until", None)
-                        state[symbol].setdefault("legacy_position", False)
-                return state
+            if fcntl is not None:
+                with open(STATE_LOCK_FILE, "a+") as lf:
+                    fcntl.flock(lf, fcntl.LOCK_SH)
+                    try:
+                        with open(STATE_FILE, "r") as f:
+                            state = json.load(f)
+                    finally:
+                        fcntl.flock(lf, fcntl.LOCK_UN)
+            else:
+                with open(STATE_FILE, "r") as f:
+                    state = json.load(f)
+            for symbol, cfg in PAIRS.items():
+                if symbol not in state:
+                    state[symbol] = _default_pair_state(cfg)
+                else:
+                    state[symbol]["mode"] = cfg["mode"]
+                    state[symbol].setdefault("cooldown_until", None)
+                    state[symbol].setdefault("legacy_position", False)
+            return state
         except Exception as e:
             logging.error(f"Error loading state: {e}")
 
@@ -145,8 +159,20 @@ def load_state():
 
 def save_state(state):
     try:
-        with open(STATE_FILE, "w") as f:
-            json.dump(state, f, indent=2)
+        tmp_path = STATE_FILE + ".tmp"
+        if fcntl is not None:
+            with open(STATE_LOCK_FILE, "a+") as lf:
+                fcntl.flock(lf, fcntl.LOCK_EX)
+                try:
+                    with open(tmp_path, "w") as f:
+                        json.dump(state, f, indent=2)
+                    os.replace(tmp_path, STATE_FILE)
+                finally:
+                    fcntl.flock(lf, fcntl.LOCK_UN)
+        else:
+            with open(tmp_path, "w") as f:
+                json.dump(state, f, indent=2)
+            os.replace(tmp_path, STATE_FILE)
     except Exception as e:
         logging.error(f"Error saving paper state: {e}")
 
@@ -681,6 +707,8 @@ def main():
     while True:
         try:
             sleep_until_next_5m_boundary(offset_sec=8)
+            # Reload state from disk every cycle so Dashboard reallocations apply live without restart
+            state = load_state()
             now = datetime.now()
             allowed = {"5m"}
             if (now.minute % 15) == 0:

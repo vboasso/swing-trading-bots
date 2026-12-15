@@ -14,12 +14,26 @@ import os
 import sys
 import json
 import time
+import hmac
+import math
+import urllib.request
 from datetime import datetime
 import http.server
 import socketserver
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 PORT = 5000
 BASE_DIR = "/home/vale"
+ENV_FILE = os.path.join(BASE_DIR, ".env")
+STATE_LOCK_FILE = "/tmp/paper_bot_state.lock"
+TELEGRAM_TOKEN = "8864696569:AAH77c3tRbpYpDdaccF2q_pVtwf6pXy1U5A"
+TELEGRAM_CHAT_ID = "305025287"
+BITGET_SYMBOLS = ("SOL/USDT", "SUI/USDT", "PEPE/USDT")
+_failed_pin_attempts = {}  # ip -> [timestamps]
+
 PI_HISTORY = os.path.join(BASE_DIR, "pibot_history.csv")
 PI_BUY_PRICE = os.path.join(BASE_DIR, ".pi_buy_price")
 RAVEN_HISTORY = os.path.join(BASE_DIR, "bot_history.csv")
@@ -29,6 +43,131 @@ PAPER_HISTORY = os.path.join(BASE_DIR, "paper_bot_history.csv")
 CAPITAL_HISTORY = os.path.join(BASE_DIR, ".capital_history.json")
 TUNNEL_FILE = os.path.join(BASE_DIR, "tunnel_url.txt")
 TRADES_FILE = os.path.join(BASE_DIR, "paper_trades.csv")
+
+
+def _read_env_map():
+    env = {}
+    if os.path.exists(ENV_FILE):
+        try:
+            with open(ENV_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#") or "=" not in s:
+                        continue
+                    k, v = s.split("=", 1)
+                    env[k.strip()] = v.strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return env
+
+
+def _verify_dashboard_pin(pin_input, client_ip="local"):
+    now = time.time()
+    recent = [t for t in _failed_pin_attempts.get(client_ip, []) if now - t < 300]
+    _failed_pin_attempts[client_ip] = recent
+    if len(recent) >= 5:
+        return False, "Demasiados intentos fallidos. Esperá 5 minutos."
+    env = _read_env_map()
+    expected = env.get("DASHBOARD_PIN") or os.getenv("DASHBOARD_PIN") or "netbot"
+    if not pin_input or not hmac.compare_digest(str(pin_input).strip(), str(expected).strip()):
+        recent.append(now)
+        _failed_pin_attempts[client_ip] = recent
+        return False, "PIN incorrecto."
+    _failed_pin_attempts[client_ip] = []
+    return True, "OK"
+
+
+def _send_telegram_note(text):
+    try:
+        payload = json.dumps({"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"}).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=6).read()
+    except Exception:
+        pass
+
+
+def fetch_bitget_free_usdt():
+    """Lazily queries live Bitget Spot free USDT balance on demand (zero startup RAM overhead)."""
+    import ccxt
+    env = _read_env_map()
+    ex = ccxt.bitget({
+        "apiKey": env.get("BITGET_API_KEY") or os.getenv("BITGET_API_KEY"),
+        "secret": env.get("BITGET_SECRET") or os.getenv("BITGET_SECRET"),
+        "password": env.get("BITGET_PASSWORD") or os.getenv("BITGET_PASSWORD"),
+        "enableRateLimit": True,
+    })
+    bal = ex.fetch_balance()
+    return round(float(bal.get("free", {}).get("USDT", 0.0)), 2)
+
+
+def reallocate_bitget_usdt(allocations, use_bitget_total=False):
+    """Atomically updates free usdt_balance for SOL/SUI/PEPE in paper_bot_state.json with flock."""
+    cleaned = {}
+    for sym in BITGET_SYMBOLS:
+        if sym not in allocations:
+            raise ValueError(f"Falta asignación para {sym}")
+        val = float(allocations[sym])
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"Monto inválido para {sym}")
+        cleaned[sym] = round(val, 2)
+
+    new_total = round(sum(cleaned.values()), 2)
+    bitget_free = fetch_bitget_free_usdt() if use_bitget_total else None
+
+    def _do_update():
+        if not os.path.exists(PAPER_STATE):
+            raise FileNotFoundError("No existe paper_bot_state.json")
+        with open(PAPER_STATE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+
+        old_alloc = {s: round(safe_float(state.get(s, {}).get("usdt_balance", 0.0)), 2) for s in BITGET_SYMBOLS}
+        current_pool = round(sum(old_alloc.values()), 2)
+        allowed_pool = bitget_free if bitget_free is not None else current_pool
+
+        if new_total > allowed_pool + 0.05:
+            raise ValueError(
+                f"La suma (${new_total:.2f}) supera el USDT libre disponible (${allowed_pool:.2f})."
+            )
+
+        for sym in BITGET_SYMBOLS:
+            if sym in state:
+                state[sym]["usdt_balance"] = cleaned[sym]
+
+        tmp_path = PAPER_STATE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(tmp_path, PAPER_STATE)
+        return old_alloc, allowed_pool
+
+    if fcntl is not None:
+        with open(STATE_LOCK_FILE, "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                old_alloc, allowed_pool = _do_update()
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+    else:
+        old_alloc, allowed_pool = _do_update()
+
+    _send_telegram_note(
+        "⚖️ *CAPITAL BITGET REDISTRIBUIDO (DASHBOARD)*\n"
+        f"☀️ SOL: `${old_alloc['SOL/USDT']:.2f}` → **`${cleaned['SOL/USDT']:.2f}`**\n"
+        f"🟢 SUI: `${old_alloc['SUI/USDT']:.2f}` → **`${cleaned['SUI/USDT']:.2f}`**\n"
+        f"🐸 PEPE: `${old_alloc['PEPE/USDT']:.2f}` → **`${cleaned['PEPE/USDT']:.2f}`**\n"
+        f"💵 Pool asignado: `${new_total:.2f}` / `${allowed_pool:.2f} USDT` *(aplica en el próximo ciclo)*"
+    )
+    return {
+        "ok": True,
+        "old_allocations": old_alloc,
+        "new_allocations": cleaned,
+        "assigned_total": new_total,
+        "pool_total": allowed_pool,
+    }
 
 def get_trades_ledger(limit=10):
     trades = []
@@ -1656,6 +1795,166 @@ HTML_PAGE = """<!DOCTYPE html>
         grid-template-columns: 1fr;
       }
     }
+
+    /* Capital Reallocation Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 14px;
+    }
+    .modal-backdrop.open {
+      display: flex;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-accent);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+      max-height: 92vh;
+      overflow-y: auto;
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-card);
+    }
+    .modal-head h2 {
+      font-size: 1.05rem;
+      color: #fff;
+    }
+    .modal-close {
+      background: transparent;
+      border: 1px solid var(--border-accent);
+      color: var(--text-muted);
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+    }
+    .modal-close:hover {
+      background: var(--bg-subtle);
+      color: #fff;
+    }
+    .alloc-summary {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-accent);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 0.82rem;
+    }
+    .alloc-presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+    .btn-preset {
+      background: #1e293b;
+      border: 1px solid var(--border-accent);
+      color: var(--text-main);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 0.74rem;
+      cursor: pointer;
+    }
+    .btn-preset:hover {
+      border-color: var(--accent-blue);
+      color: var(--accent-blue);
+    }
+    .alloc-row {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--border-card);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .alloc-row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 0.85rem;
+    }
+    .alloc-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .alloc-controls input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent-blue);
+      cursor: pointer;
+    }
+    .alloc-num {
+      width: 92px;
+      background: #0f172a;
+      border: 1px solid var(--border-accent);
+      color: #fff;
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      text-align: right;
+    }
+    .alloc-warn {
+      font-size: 0.72rem;
+      margin-top: 5px;
+      color: var(--accent-amber);
+    }
+    .alloc-pin-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      margin-top: 14px;
+    }
+    .alloc-pin-input {
+      flex: 1;
+      background: #0f172a;
+      border: 1px solid var(--border-accent);
+      color: #fff;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.88rem;
+    }
+    .btn-save-alloc {
+      background: linear-gradient(135deg, #0284c7, #10b981);
+      border: none;
+      color: #fff;
+      font-weight: 700;
+      padding: 9px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .btn-save-alloc:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .alloc-msg {
+      margin-top: 10px;
+      font-size: 0.8rem;
+      min-height: 18px;
+    }
   </style>
 </head>
 <body>
@@ -1699,6 +1998,9 @@ HTML_PAGE = """<!DOCTYPE html>
 
       <div class="refresh-box">
         <div class="pulse-dot" title="Conexión en vivo activa"></div>
+        <button class="btn-refresh" onclick="openReallocModal()" title="Redistribuir USDT libre entre SOL, SUI y PEPE">
+          ⚖️ Capital
+        </button>
         <button class="btn-refresh" onclick="fetchData()">
           <span id="refresh-spin">🔄</span> Refrescar (<span id="countdown">20</span>s)
         </button>
@@ -1760,6 +2062,34 @@ HTML_PAGE = """<!DOCTYPE html>
         </table>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Bitget USDT Capital Reallocation Modal -->
+<div class="modal-backdrop" id="realloc-modal" onclick="if(event.target===this) closeReallocModal()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>⚖️ Redistribuir USDT Libre (Bitget)</h2>
+      <button class="modal-close" onclick="closeReallocModal()">✕</button>
+    </div>
+    <p style="font-size:0.76rem;color:var(--text-muted);margin-bottom:10px">
+      Redistribuí el saldo <strong>USDT libre</strong> entre SOL, SUI y PEPE (sin tocar tokens ya comprados ni RAVEN). Los cambios aplican automáticamente en el próximo ciclo sin reiniciar el bot.
+    </p>
+    <div class="alloc-summary">
+      <span>Pool USDT libre: <strong id="alloc-pool-val" style="color:var(--accent-blue);font-family:var(--font-mono)">$0.00</strong></span>
+      <span>Restante: <strong id="alloc-rem-val" style="color:var(--accent-green);font-family:var(--font-mono)">$0.00</strong></span>
+    </div>
+    <div class="alloc-presets">
+      <button class="btn-preset" onclick="applyAllocPreset('plan')">📊 Plan 42 / 33 / 24</button>
+      <button class="btn-preset" onclick="applyAllocPreset('equal')">⚖️ Igualitario 33 / 33 / 33</button>
+      <button class="btn-preset" onclick="syncBitgetUsdt()">🔄 Leer USDT real de Bitget</button>
+    </div>
+    <div id="alloc-rows"></div>
+    <div class="alloc-pin-row">
+      <input type="password" id="alloc-pin" class="alloc-pin-input" placeholder="PIN de seguridad..." autocomplete="off">
+      <button class="btn-save-alloc" id="btn-save-alloc" onclick="saveReallocation()">💾 Guardar</button>
+    </div>
+    <div class="alloc-msg" id="alloc-msg"></div>
   </div>
 </div>
 
@@ -2198,10 +2528,20 @@ HTML_PAGE = """<!DOCTYPE html>
       let resText = "—";
       let resColor = "color:var(--text-dim)";
       if (isSell && t.profit_pct) {
-        const pNum = parseFloat(t.profit_pct);
-        const sign = pNum >= 0 ? "+" : "";
-        resText = `${sign}${t.profit_pct}`;
-        resColor = pNum >= 0 ? "color:var(--accent-green);font-weight:700" : "color:var(--accent-red);font-weight:700";
+        const pNum = parseFloat(String(t.profit_pct).replace("%", ""));
+        const val = Number(t.usdt_value) || 0;
+        if (!isNaN(pNum)) {
+          const sign = pNum >= 0 ? "+" : "";
+          const pctClean = `${sign}${pNum.toFixed(2)}%`;
+          let usdTag = "";
+          if (val > 0 && (100 + pNum) > 0) {
+            const pnlUsd = val * (pNum / (100 + pNum));
+            const uSign = pnlUsd >= 0 ? "+" : "-";
+            usdTag = ` <span style="opacity:0.9;font-size:0.82em">(${uSign}$${Math.abs(pnlUsd).toFixed(2)})</span>`;
+          }
+          resText = `${pctClean}${usdTag}`;
+          resColor = pNum >= 0 ? "color:var(--accent-green);font-weight:700" : "color:var(--accent-red);font-weight:700";
+        }
       }
 
       const pFormatted = Number(t.price) < 0.001 ? `$${Number(t.price).toFixed(8)}` : `$${Number(t.price).toFixed(4)}`;
@@ -2385,6 +2725,12 @@ HTML_PAGE = """<!DOCTYPE html>
 
   // Keyboard navigation for Netbook keys (Arrows, PageUp/Down, Space, J/K, R)
   window.addEventListener('keydown', (e) => {
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (document.getElementById('realloc-modal')?.classList.contains('open')) {
+      if (e.key === 'Escape') closeReallocModal();
+      return;
+    }
     // Prevent default scroll handling only if we handle it
     if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ' || e.key === 'j') {
       window.scrollBy({ top: 220, behavior: 'smooth' });
@@ -2398,6 +2744,162 @@ HTML_PAGE = """<!DOCTYPE html>
       fetchData();
     }
   });
+
+  // --- Bitget USDT Reallocation Modal Logic ---
+  let allocPoolTotal = 0.0;
+  let allocUseBitgetTotal = false;
+  let allocMeta = [];
+
+  function openReallocModal() {
+    const bitgetIds = ['sol', 'sui', 'pepe'];
+    const bots = (currentBotsData || []).filter(b => bitgetIds.includes(b.id));
+    if (bots.length === 0) return;
+
+    allocUseBitgetTotal = false;
+    allocMeta = [
+      { sym: 'SOL/USDT', id: 'sol', icon: '☀️', name: 'SOL (5m)', minTranche: 13.0 },
+      { sym: 'SUI/USDT', id: 'sui', icon: '🟢', name: 'SUI (15m)', minTranche: 11.0 },
+      { sym: 'PEPE/USDT', id: 'pepe', icon: '🐸', name: 'PEPE (15m)', minTranche: 13.0 },
+    ].map(m => {
+      const b = bots.find(x => x.id === m.id) || {};
+      const freeU = Number(b.quote_balance || 0);
+      const tokVal = Number(b.token_balance || 0) * Number(b.price || 0);
+      return { ...m, state: b.state || 'WAITING_BUY', tr: b.tranches_filled || 0, maxTr: b.max_tranches || 3, freeU, tokVal };
+    });
+
+    allocPoolTotal = Math.round(allocMeta.reduce((s, x) => s + x.freeU, 0) * 100) / 100;
+    renderAllocRows();
+    document.getElementById('alloc-msg').textContent = '';
+    document.getElementById('alloc-pin').value = '';
+    document.getElementById('realloc-modal').classList.add('open');
+  }
+
+  function closeReallocModal() {
+    document.getElementById('realloc-modal').classList.remove('open');
+  }
+
+  function renderAllocRows() {
+    document.getElementById('alloc-pool-val').textContent = `$${allocPoolTotal.toFixed(2)}`;
+    const maxSlider = Math.max(allocPoolTotal, 1);
+    const wrap = document.getElementById('alloc-rows');
+    wrap.innerHTML = allocMeta.map((m, idx) => {
+      const stTxt = m.state === 'WAITING_SELL'
+        ? `<span style="color:var(--accent-cyan);font-size:0.72rem">En posición T${m.tr}/${m.maxTr} ($${m.tokVal.toFixed(2)} en tokens)</span>`
+        : `<span style="color:var(--accent-green);font-size:0.72rem">En liquidez</span>`;
+      return `
+        <div class="alloc-row">
+          <div class="alloc-row-top">
+            <span><strong>${m.icon} ${m.name}</strong> <span id="alloc-pct-${idx}" style="color:var(--text-dim);font-size:0.74rem"></span></span>
+            ${stTxt}
+          </div>
+          <div class="alloc-controls">
+            <input type="range" id="alloc-rng-${idx}" min="0" max="${maxSlider.toFixed(2)}" step="0.5" value="${m.freeU.toFixed(2)}" oninput="onAllocChange(${idx}, this.value, 'rng')">
+            <input type="number" id="alloc-num-${idx}" class="alloc-num" min="0" step="0.01" value="${m.freeU.toFixed(2)}" oninput="onAllocChange(${idx}, this.value, 'num')">
+          </div>
+          <div class="alloc-warn" id="alloc-warn-${idx}"></div>
+        </div>
+      `;
+    }).join('');
+    updateAllocSummary();
+  }
+
+  function onAllocChange(idx, val, src) {
+    const num = Math.max(0, parseFloat(val) || 0);
+    allocMeta[idx].freeU = Math.round(num * 100) / 100;
+    if (src === 'rng') {
+      document.getElementById(`alloc-num-${idx}`).value = allocMeta[idx].freeU.toFixed(2);
+    } else {
+      document.getElementById(`alloc-rng-${idx}`).value = Math.min(allocMeta[idx].freeU, Math.max(allocPoolTotal, 1)).toFixed(2);
+    }
+    updateAllocSummary();
+  }
+
+  function updateAllocSummary() {
+    const sum = Math.round(allocMeta.reduce((s, x) => s + x.freeU, 0) * 100) / 100;
+    const rem = Math.round((allocPoolTotal - sum) * 100) / 100;
+    const remEl = document.getElementById('alloc-rem-val');
+    remEl.textContent = `${rem >= 0 ? '$' : '-$'}${Math.abs(rem).toFixed(2)}`;
+    remEl.style.color = rem < -0.05 ? 'var(--accent-red)' : (Math.abs(rem) <= 0.05 ? 'var(--accent-green)' : 'var(--accent-amber)');
+    document.getElementById('btn-save-alloc').disabled = rem < -0.05;
+
+    allocMeta.forEach((m, idx) => {
+      const pct = allocPoolTotal > 0 ? (m.freeU / allocPoolTotal * 100).toFixed(0) : '0';
+      const pEl = document.getElementById(`alloc-pct-${idx}`);
+      if (pEl) pEl.textContent = `(${pct}%)`;
+      const wEl = document.getElementById(`alloc-warn-${idx}`);
+      if (!wEl) return;
+      if (m.freeU === 0 && m.state === 'WAITING_BUY') {
+        wEl.style.color = 'var(--text-muted)';
+        wEl.textContent = '⏸️ Con $0 este bot queda pausado (no abrirá nuevas compras).';
+      } else if (m.freeU > 0 && m.freeU < m.minTranche && m.state === 'WAITING_BUY') {
+        wEl.style.color = 'var(--accent-amber)';
+        wEl.textContent = `⚠️ Con menos de $${m.minTranche.toFixed(0)}, el Tramo 1 quedaría debajo del mínimo de $5 de Bitget.`;
+      } else {
+        wEl.textContent = '';
+      }
+    });
+  }
+
+  function applyAllocPreset(kind) {
+    const weights = kind === 'plan' ? [140 / 330, 110 / 330, 80 / 330] : [1 / 3, 1 / 3, 1 / 3];
+    const v0 = Math.round(allocPoolTotal * weights[0] * 100) / 100;
+    const v1 = Math.round(allocPoolTotal * weights[1] * 100) / 100;
+    const v2 = Math.max(0, Math.round((allocPoolTotal - v0 - v1) * 100) / 100);
+    [v0, v1, v2].forEach((v, i) => { allocMeta[i].freeU = v; });
+    renderAllocRows();
+  }
+
+  async function syncBitgetUsdt() {
+    const msg = document.getElementById('alloc-msg');
+    msg.style.color = 'var(--accent-blue)';
+    msg.textContent = '⏳ Consultando USDT libre real en Bitget...';
+    try {
+      const res = await fetch('/api/bitget_free_usdt', { headers: { 'ngrok-skip-browser-warning': 'true' } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error');
+      allocPoolTotal = Number(data.free_usdt || 0);
+      allocUseBitgetTotal = true;
+      renderAllocRows();
+      msg.style.color = 'var(--accent-green)';
+      msg.textContent = `✅ Bitget reporta $${allocPoolTotal.toFixed(2)} USDT libres reales.`;
+    } catch (err) {
+      msg.style.color = 'var(--accent-red)';
+      msg.textContent = `❌ ${err.message}`;
+    }
+  }
+
+  async function saveReallocation() {
+    const pin = document.getElementById('alloc-pin').value.trim();
+    const msg = document.getElementById('alloc-msg');
+    if (!pin) {
+      msg.style.color = 'var(--accent-amber)';
+      msg.textContent = '⚠️ Ingresá el PIN de seguridad para guardar.';
+      return;
+    }
+    const btn = document.getElementById('btn-save-alloc');
+    btn.disabled = true;
+    msg.style.color = 'var(--accent-blue)';
+    msg.textContent = '⏳ Guardando redistribución...';
+    try {
+      const allocations = {};
+      allocMeta.forEach(m => { allocations[m.sym] = m.freeU; });
+      const res = await fetch('/api/reallocate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+        body: JSON.stringify({ pin, allocations, use_bitget_total: allocUseBitgetTotal })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al guardar');
+      msg.style.color = 'var(--accent-green)';
+      msg.textContent = `✅ Guardado ($${Number(data.assigned_total).toFixed(2)} USDT). Aplicará en el próximo ciclo.`;
+      fetchData();
+      setTimeout(() => closeReallocModal(), 1500);
+    } catch (err) {
+      msg.style.color = 'var(--accent-red)';
+      msg.textContent = `❌ ${err.message}`;
+      btn.disabled = false;
+    }
+  }
 </script>
 
 </body>
@@ -2431,6 +2933,13 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
 
+        elif self.path.startswith("/api/bitget_free_usdt"):
+            try:
+                free_u = fetch_bitget_free_usdt()
+                self._send_json(200, {"free_usdt": free_u})
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+
         elif self.path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
@@ -2438,6 +2947,47 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_response(404)
             self.end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, ngrok-skip-browser-warning")
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path.startswith("/api/reallocate"):
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if length <= 0 or length > 8192:
+                    self._send_json(400, {"error": "Payload inválido."})
+                    return
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                client_ip = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
+                ok_pin, pin_msg = _verify_dashboard_pin(body.get("pin", ""), client_ip)
+                if not ok_pin:
+                    self._send_json(403, {"error": pin_msg})
+                    return
+                result = reallocate_bitget_usdt(
+                    body.get("allocations", {}),
+                    use_bitget_total=bool(body.get("use_bitget_total", False)),
+                )
+                self._send_json(200, result)
+            except ValueError as ve:
+                self._send_json(400, {"error": str(ve)})
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
+        else:
+            self._send_json(404, {"error": "Not found"})
+
+    def _send_json(self, code, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         # Suppress routine GET logging to prevent log spamming
