@@ -92,38 +92,56 @@ def _send_telegram_note(text):
 
 
 def fetch_bitget_free_usdt():
-    """Directly queries Bitget v2 Spot USDT asset balance using stdlib HMAC (0.3s, 0 extra RAM)."""
+    """Directly queries Bitget Unified (v3) / Spot (v2) USDT available balance via stdlib HMAC (~0.4s, 0 extra RAM)."""
     import hashlib
     import base64
+    import urllib.error
     env = _read_env_map()
     api_key = env.get("BITGET_API_KEY") or os.getenv("BITGET_API_KEY") or ""
     secret = env.get("BITGET_SECRET") or os.getenv("BITGET_SECRET") or ""
     passphrase = env.get("BITGET_PASSWORD") or os.getenv("BITGET_PASSWORD") or ""
-    ts = str(int(time.time() * 1000))
-    req_path = "/api/v2/spot/account/assets?coin=USDT"
-    prehash = ts + "GET" + req_path
-    sig = base64.b64encode(hmac.new(secret.encode("utf-8"), prehash.encode("utf-8"), hashlib.sha256).digest()).decode("utf-8")
-    req = urllib.request.Request(
-        "https://api.bitget.com" + req_path,
-        headers={
-            "ACCESS-KEY": api_key,
-            "ACCESS-SIGN": sig,
-            "ACCESS-TIMESTAMP": ts,
-            "ACCESS-PASSPHRASE": passphrase,
-            "Content-Type": "application/json",
-            "User-Agent": "NetbookDashboard/1.0",
-        },
-        method="GET",
-    )
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    if payload.get("code") != "00000":
-        raise RuntimeError(f"Bitget API error: {payload.get('msg', payload.get('code'))}")
-    items = payload.get("data") or []
-    for it in items:
-        if str(it.get("coin", "")).upper() == "USDT":
-            return round(float(it.get("available", 0.0)), 2)
-    return 0.0
+
+    def _call(req_path):
+        ts = str(int(time.time() * 1000))
+        prehash = ts + "GET" + req_path
+        sig = base64.b64encode(hmac.new(secret.encode("utf-8"), prehash.encode("utf-8"), hashlib.sha256).digest()).decode("utf-8")
+        req = urllib.request.Request(
+            "https://api.bitget.com" + req_path,
+            headers={
+                "ACCESS-KEY": api_key,
+                "ACCESS-SIGN": sig,
+                "ACCESS-TIMESTAMP": ts,
+                "ACCESS-PASSPHRASE": passphrase,
+                "Content-Type": "application/json",
+                "User-Agent": "NetbookDashboard/1.0",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    last_err = None
+    for path in ("/api/v3/account/assets", "/api/v2/spot/account/assets?coin=USDT"):
+        try:
+            payload = _call(path)
+            if payload.get("code") != "00000":
+                last_err = payload.get("msg", payload.get("code"))
+                continue
+            data = payload.get("data")
+            items = data.get("assets", []) if isinstance(data, dict) else (data or [])
+            for it in items:
+                if str(it.get("coin", "")).upper() == "USDT":
+                    val = it.get("available") if it.get("available") is not None else it.get("balance", 0.0)
+                    return round(float(val), 2)
+            return 0.0
+        except urllib.error.HTTPError as he:
+            try:
+                last_err = he.read().decode("utf-8", errors="ignore")
+            except Exception:
+                last_err = str(he)
+        except Exception as ex:
+            last_err = str(ex)
+    raise RuntimeError(f"Bitget API error: {last_err}")
 
 
 def reallocate_bitget_usdt(allocations, use_bitget_total=False):
