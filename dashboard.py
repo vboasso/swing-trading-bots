@@ -2230,12 +2230,20 @@ HTML_PAGE = """<!DOCTYPE html>
     
     let pnlClass = "pnl-zero";
     let pnlText = "0.00%";
+    let usdSuffix = "";
+    if (isWaitingSell && Number(b.token_balance) > 0 && Number(b.buy_price) > 0 && Number(b.price) > 0) {
+      const pnlUsd = (Number(b.price) - Number(b.buy_price)) * Number(b.token_balance);
+      const uSign = pnlUsd >= 0 ? "+" : "-";
+      usdSuffix = ` (${uSign}$${Math.abs(pnlUsd).toFixed(2)})`;
+    }
     if (b.pnl_pct > 0) {
       pnlClass = "pnl-pos";
-      pnlText = `+${b.pnl_pct.toFixed(2)}%`;
+      pnlText = `+${b.pnl_pct.toFixed(2)}%${usdSuffix}`;
     } else if (b.pnl_pct < 0) {
       pnlClass = "pnl-neg";
-      pnlText = `${b.pnl_pct.toFixed(2)}%`;
+      pnlText = `${b.pnl_pct.toFixed(2)}%${usdSuffix}`;
+    } else if (usdSuffix) {
+      pnlText = `0.00%${usdSuffix}`;
     }
 
     // Relative time formatting
